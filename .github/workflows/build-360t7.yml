@@ -1,0 +1,100 @@
+name: Build 360T7 Firmware
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'immortalwrt branch or tag'
+        required: false
+        default: 'openwrt-23.05'
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        device: [qihoo_360t7, qihoo_360t7-ubi]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Clean runner disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo apt-get clean
+          df -h
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential clang flex bison g++ gawk gcc-multilib g++-multilib \
+            gettext git libncurses5-dev libssl-dev python3-setuptools python3-pip rsync unzip zlib1g-dev \
+            file wget ccache
+
+      - name: Clone immortalwrt
+        run: |
+          git clone --depth 1 -b "${{ inputs.ref }}" https://github.com/immortalwrt/immortalwrt.git openwrt
+          cd openwrt
+          echo 'src-git istore https://github.com/linkease/istore.git;main' >> feeds.conf.default
+          echo 'src-git openclash https://github.com/vernesong/OpenClash.git;master' >> feeds.conf.default
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+          git log -1 --format='commit=%h date=%cd' --date=short
+
+      - name: Patch 512MB RAM in DTS
+        run: |
+          cd openwrt
+          shopt -s nullglob
+          files=(target/linux/mediatek/dts/*360*t7*.dts)
+          echo "candidate dts: ${files[*]}"
+          ok=0
+          for f in "${files[@]}"; do
+            echo "---- $f"
+            grep -n -A3 'memory@' "$f" || true
+            if grep -q '0x20000000' "$f"; then
+              ok=1
+            elif grep -q 'reg = <0x0 0x10000000>' "$f"; then
+              sed -i 's/reg = <0x0 0x10000000>/reg = <0x0 0x20000000>/' "$f"
+              ok=1
+            fi
+          done
+          if [ "$ok" = "0" ]; then echo "ERROR: 512M DTS patch not applied (no matching memory node)"; exit 1; fi
+          echo "512M memory patch OK"
+
+      - name: Configure (${{ matrix.device }})
+        run: |
+          cd openwrt
+          sed 's/@DEVICE@/${{ matrix.device }}/g' ../configs/360t7.config > .config
+          make defconfig
+          grep -q "CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_${{ matrix.device }}=y" .config || { echo "ERROR: device symbol not applied"; grep -n 'DEVICE_' .config | head -30; exit 1; }
+
+      - name: Build
+        run: |
+          cd openwrt
+          make -j$(nproc) 2>&1 | tee build.log | tail -n 60 || { tail -n 300 build.log; exit 1; }
+
+      - name: Collect firmware
+        if: always()
+        run: |
+          mkdir -p ../out
+          find openwrt/bin/targets -type f -exec cp {} ../out/ \; 2>/dev/null || true
+          ls -lh ../out
+
+      - name: Upload firmware
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: 360t7-${{ matrix.device }}-firmware
+          path: out/**
+          if-no-files-found: warn
+
+      - name: Upload build log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: 360t7-${{ matrix.device }}-log
+          path: openwrt/build.log
+          if-no-files-found: warn
