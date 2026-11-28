@@ -37,24 +37,29 @@ jobs:
           echo 'src-git openclash https://github.com/vernesong/OpenClash.git;master' >> feeds.conf.default
           ./scripts/feeds update -a
           ./scripts/feeds install -a
+          echo '==== devices in filogic.mk ===='
+          grep -n 'qihoo' target/linux/mediatek/image/filogic.mk || true
 
       - name: Patch 512MB RAM in DTS
         run: |
           cd openwrt
           f=target/linux/mediatek/dts/mt7981b-qihoo-360t7.dts
-          echo "---- before ----"
-          grep -n -A3 '^memory' "$f" || true
           sed -i 's|<0 0x40000000 0 0x10000000>|<0 0x40000000 0 0x20000000>|' "$f"
-          echo "---- after ----"
-          grep -n -A3 '^memory' "$f" || true
-          grep -q '<0 0x40000000 0 0x20000000>' "$f"
+          grep -n -A2 'memory' "$f" | head -20
+          grep -q '<0 0x40000000 0 0x20000000>' "$f" || { echo 'ERROR: 512M patch failed'; exit 1; }
 
       - name: Configure (qihoo_360t7)
         run: |
           cd openwrt
           sed 's/@DEVICE@/qihoo_360t7/g' ../configs/360t7.config > .config
           make defconfig
-          grep -q 'CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_qihoo_360t7=y' .config || { echo 'ERROR: device symbol not applied'; grep -n 'DEVICE_qihoo' .config; exit 1; }
+          echo '==== after defconfig ===='
+          grep -nE 'CONFIG_TARGET_(BOARD|SUBTARGET|mediatek|DEVICE)|DEVICE_qihoo' .config | head -40
+          sed -i -E 's/^# (CONFIG_TARGET_(DEVICE_)?mediatek_filogic_DEVICE_qihoo_360t7) is not set/\1=y/' .config
+          grep -qE '^CONFIG_TARGET_(DEVICE_)?mediatek_filogic_DEVICE_qihoo_360t7=y' .config || { echo 'ERROR: still cannot enable device'; exit 1; }
+          make defconfig
+          grep -qE '^CONFIG_TARGET_(DEVICE_)?mediatek_filogic_DEVICE_qihoo_360t7=y' .config || { echo 'ERROR: device dropped by 2nd defconfig'; exit 1; }
+          echo '==== device enabled ===='
 
       - name: Build
         run: |
